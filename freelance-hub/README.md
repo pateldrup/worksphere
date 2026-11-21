@@ -7,8 +7,8 @@
 [![MongoDB](https://img.shields.io/badge/MongoDB-Atlas_%26_Mongoose_9-green?style=for-the-badge&logo=mongodb)](https://www.mongodb.com/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-38bdf8?style=for-the-badge&logo=tailwind-css)](https://tailwindcss.com/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-blue?style=for-the-badge&logo=typescript)](https://www.typescriptlang.org/)
-[![shadcn/ui](https://img.shields.io/badge/shadcn%2Fui-Components-black?style=for-the-badge)](https://ui.shadcn.com/)
-[![Zod](https://img.shields.io/badge/Zod-Validation-3068b7?style=for-the-badge)](https://zod.dev/)
+<!-- [![shadcn/ui](https://img.shields.io/badge/shadcn%2Fui-Components-black?style=for-the-badge)](https://ui.shadcn.com/) -->
+<!-- [![Zod](https://img.shields.io/badge/Zod-Validation-3068b7?style=for-the-badge)](https://zod.dev/) -->
 [![Vercel](https://img.shields.io/badge/Vercel-Deployment-black?style=for-the-badge&logo=vercel)](https://vercel.com/)
 
 ---
