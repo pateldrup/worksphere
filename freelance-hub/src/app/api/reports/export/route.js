@@ -3,12 +3,18 @@ import connectDB from "@/lib/db";
 import { Project } from "@/models";
 import { NextResponse } from "next/server";
 import { format } from "date-fns";
+import { getCurrentUser } from "@/lib/auth";
 import { errorResponse, isValidObjectId } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
 
     const { searchParams } = new URL(request.url);
@@ -17,7 +23,8 @@ export async function GET(request) {
     const from = searchParams.get("from") || searchParams.get("startDate");
     const to = searchParams.get("to") || searchParams.get("endDate");
 
-    const matchStage = {};
+    const userObjectId = new mongoose.Types.ObjectId(user._id);
+    const matchStage = { user: userObjectId };
 
     if (client && client !== "all") {
       if (!isValidObjectId(client)) {
@@ -89,8 +96,19 @@ export async function GET(request) {
       {
         $lookup: {
           from: "clients",
-          localField: "client",
-          foreignField: "_id",
+          let: { clientId: "$client" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$_id", "$$clientId"] },
+                    { $eq: ["$user", userObjectId] },
+                  ],
+                },
+              },
+            },
+          ],
           as: "clientData",
         },
       },
@@ -103,8 +121,19 @@ export async function GET(request) {
       {
         $lookup: {
           from: "payments",
-          localField: "_id",
-          foreignField: "project",
+          let: { projectId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$project", "$$projectId"] },
+                    { $eq: ["$user", userObjectId] },
+                  ],
+                },
+              },
+            },
+          ],
           as: "payments",
         },
       },
@@ -131,7 +160,6 @@ export async function GET(request) {
 
     const projects = await Project.aggregate(pipeline);
 
-    // Build CSV
     const headers = [
       "Project Title",
       "Client Name",

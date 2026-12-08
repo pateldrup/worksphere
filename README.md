@@ -16,7 +16,7 @@
 ## 🌐 Live Demo
 
 - **Live Application**: [https://freelance-hub-vert.vercel.app](https://freelance-hub-vert.vercel.app)
-- **Demo Data**: Pre-seeded with realistic agencies, contracts, deliverables, tasks, and payments. Ready to test immediately.
+- **Demo Account**: `demo@example.com` / `Demo@1234` (Pre-seeded with realistic agencies, contracts, deliverables, tasks, and payments)
 
 ---
 
@@ -33,6 +33,12 @@ Freelancers, independent consultants, and boutique agencies frequently juggle sc
 ---
 
 ## ✨ Features by Module
+
+### 🔐 Authentication & Multi-User Isolation
+- **Email & Password Auth**: Secure account registration (`/signup`) and login (`/login`) with `bcryptjs` password hashing.
+- **Stateless JWT Sessions**: Signed HS256 JWT tokens (`jose`, 7-day expiry) stored in `httpOnly`, `sameSite=lax` cookies.
+- **Route Protection (`src/proxy.js`)**: Automatically redirects unauthenticated visitors to `/login`, blocks protected `/api/*` endpoints with `401 Unauthorized`, and redirects logged-in users away from `/login` and `/signup`.
+- **Per-User Data Isolation**: Every Client, Project, Task, Deliverable, Payment, Activity, and Comment is scoped by owner `user` ObjectId; cross-user resource lookups return `404`.
 
 ### 👥 Clients (CRM)
 - **Directory & Quick Search**: Paginated directory with real-time name, company, and email filtering.
@@ -95,6 +101,7 @@ Freelancers, independent consultants, and boutique agencies frequently juggle sc
 | **Component Library** | **shadcn/ui & Radix UI** | Accessible, headless, fully customizable UI primitives |
 | **Data Visualization** | **Recharts 3** | Responsive SVG charts (Donut status breakdown, Monthly revenue bars) |
 | **Schema Validation** | **Zod 4** | Strict server and client-side request validation schemas |
+| **Authentication** | **bcryptjs & jose** | Password hashing and HS256 JWT session cookies (`httpOnly`) |
 | **Date & Currency** | **date-fns** & `Intl.NumberFormat` | ISO date manipulation, relative timestamps, and Indian Rupee (₹) formatting |
 | **Toasts** | **Sonner** | Non-blocking, responsive toast notifications |
 | **Deployment** | **Vercel** | Serverless hosting with Edge network routing and CI/CD automation |
@@ -151,17 +158,18 @@ worksphere/
 ### Entity Relationships
 
 ```
-Client (1) ──────────< Project (N)
-                           │
-                           ├───< Task (N)
-                           ├───< Deliverable (N)
-                           ├───< Payment (N)
-                           ├───< Activity (N)
-                           └───< Comment (N)
+User (1) ────────────< Client (N) ──< Project (N)
+  │                                       │
+  ├───────────────────────────────────────┼──< Task (N)
+  ├───────────────────────────────────────┼──< Deliverable (N)
+  ├───────────────────────────────────────┼──< Payment (N)
+  ├───────────────────────────────────────┼──< Activity (N)
+  └───────────────────────────────────────┴──< Comment (N)
 
 Client (1) ──────────< Payment (N)  [Denormalized client reference on Payment]
 ```
 
+- **User $\rightarrow$ All Resources (1-to-N)**: Every Client, Project, Task, Deliverable, and Payment stores a `user` ObjectId reference. API routes filter strictly by `getCurrentUser(request)`.
 - **Client $\rightarrow$ Project (1-to-N)**: A client owns multiple projects. Deleting a client cascades down and deletes all associated projects.
 - **Project $\rightarrow$ Task (1-to-N)**: Each project has many tasks/milestones. Progress of the project is derived from completed tasks.
 - **Project $\rightarrow$ Deliverable (1-to-N)**: Deliverables contain external asset links and audit logs for review cycles.
@@ -172,12 +180,22 @@ Client (1) ──────────< Payment (N)  [Denormalized client ref
 
 ### Model Schemas
 
+#### 0. User Model (`User.js`)
+| Field | Type | Rules | Description |
+| :--- | :--- | :--- | :--- |
+| `_id` | `ObjectId` | Primary Key | Unique user identifier |
+| `name` | `String` | Required, Trimmed | Display name shown in sidebar |
+| `email` | `String` | Required, Unique, Lowercase | Account login email |
+| `passwordHash` | `String` | Required, `select: false` | bcryptjs hash (never returned in API responses) |
+| `createdAt` / `updatedAt` | `Date` | Managed by Mongoose | Timestamps |
+
 #### 1. Client Model (`Client.js`)
 | Field | Type | Rules | Description |
 | :--- | :--- | :--- | :--- |
 | `_id` | `ObjectId` | Primary Key | Unique client identifier |
+| `user` | `ObjectId` | Required, Ref `User` | Owning user identifier |
 | `name` | `String` | Required, Trimmed | Full contact name |
-| `email` | `String` | Required, Unique, Lowercase | Primary contact email address |
+| `email` | `String` | Required, Unique per user | Primary contact email address |
 | `phone` | `String` | Optional, Trimmed | Phone or WhatsApp number |
 | `companyName` | `String` | Optional, Trimmed | Company or organization name |
 | `contactDetails` | `Object` | Optional (`address`, `website`) | Structured address & website URL |
@@ -283,7 +301,11 @@ All API endpoints return consistent JSON envelopes (`{ success: true, data }` or
 
 | Method | Endpoint | Description | Status Codes |
 | :--- | :--- | :--- | :--- |
-| **GET** | `/api/dashboard` | Aggregated dashboard KPIs, status distribution, 6-month earnings, deadlines | `200`, `500` |
+| **POST** | `/api/auth/signup` | Register user account (`bcryptjs` hash), set `httpOnly` JWT cookie | `201`, `400`, `409`, `500` |
+| **POST** | `/api/auth/login` | Verify credentials, sign 7d HS256 JWT (`jose`), set cookie | `200`, `400`, `401`, `500` |
+| **POST** | `/api/auth/logout` | Clear authentication `"token"` cookie | `200`, `500` |
+| **GET** | `/api/auth/me` | Return currently authenticated user profile (no `passwordHash`) | `200`, `401`, `500` |
+| **GET** | `/api/dashboard` | Aggregated dashboard KPIs, status distribution, 6-month earnings, deadlines | `200`, `401`, `500` |
 | **GET** | `/api/clients` | List clients with search (`?search=`) and pagination (`?page=`, `?limit=`) | `200`, `500` |
 | **POST** | `/api/clients` | Create a new client (Zod validated, unique email check) | `201`, `400`, `409`, `500` |
 | **GET** | `/api/clients/[id]` | Fetch client details with projects, payments, and financial totals | `200`, `400`, `404`, `500` |
@@ -325,6 +347,7 @@ All API endpoints return consistent JSON envelopes (`{ success: true, data }` or
 | Variable | Type | Description | Required | Example |
 | :--- | :--- | :--- | :--- | :--- |
 | `MONGODB_URI` | `string` | MongoDB connection URI (local instance or MongoDB Atlas cluster) | **Yes** | `mongodb+srv://<username>:<password>@<cluster>.mongodb.net/freelancehub?retryWrites=true&w=majority` |
+| `AUTH_SECRET` | `string` | Secret key used to sign/verify HS256 session JWT tokens | **Yes** | `your-32-char-random-secret-key` |
 
 See [`.env.example`](./.env.example) for a clean reference template.
 
@@ -356,9 +379,10 @@ Copy `.env.example` to create your local `.env.local`:
 ```bash
 cp .env.example .env.local
 ```
-Edit `.env.local` with your MongoDB URI:
+Edit `.env.local` with your MongoDB URI and auth secret:
 ```env
 MONGODB_URI=mongodb://localhost:27017/freelance-hub
+AUTH_SECRET=replace-with-a-strong-random-32-char-secret
 ```
 *(If using MongoDB Atlas, replace with your connection string. Remember to URL-encode special characters in passwords, e.g. `@` as `%40`.)*
 
@@ -461,7 +485,7 @@ Because Vercel functions run in dynamic serverless IP pools that change on every
 
 ## 🔮 Future Improvements
 
-1. **Authentication & Multi-Tenant RBAC**: Integration with NextAuth.js / Auth0 / Clerk for user registration, multi-freelancer tenancy, and client-facing portal guest accounts.
+1. **Role-Based Access & Client Portal**: Multi-freelancer agency teams, role-based permissions, and read-only client portal links.
 2. **Automated Email & Webhook Notifications**: Integration with Resend / SendGrid to dispatch automated client payment reminder emails and deadline alerts.
 3. **Direct File Uploads**: Cloud object storage integration (AWS S3 / Cloudflare R2 / UploadThing) for direct PDF deliverable uploads and signed contract attachments.
 4. **AI-Powered Proposals & Scope Estimations**: AI assistant using Gemini / Anthropic API to generate structured scope-of-work proposals and deliverables breakdowns from initial client requirements.

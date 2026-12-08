@@ -114,7 +114,7 @@ export function handleError(err) {
     if (err.keyPattern?.email || err.keyValue?.email) {
       const email = err.keyValue?.email || "specified";
       return errorResponse(
-        `A client with email "${email}" already exists.`,
+        `A record with email "${email}" already exists.`,
         409,
         { field: "email", value: email }
       );

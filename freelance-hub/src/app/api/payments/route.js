@@ -1,12 +1,19 @@
 export const dynamic = "force-dynamic";
 
+import mongoose from "mongoose";
 import connectDB from "@/lib/db";
 import { Payment } from "@/models";
+import { getCurrentUser } from "@/lib/auth";
 import { successResponse, errorResponse, handleError, isValidObjectId, escapeRegex } from "@/lib/api";
 
-// GET /api/payments - Global payment ledger with client, project, date range filters, and pagination
+// GET /api/payments - Global payment ledger scoped to current user
 export async function GET(request) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
 
     const { searchParams } = new URL(request.url);
@@ -17,7 +24,7 @@ export async function GET(request) {
     const to = searchParams.get("to") || searchParams.get("endDate");
     const search = searchParams.get("search")?.trim();
 
-    const query = {};
+    const query = { user: user._id };
 
     if (client) {
       if (!isValidObjectId(client)) {
@@ -59,11 +66,12 @@ export async function GET(request) {
       query.$or = [{ method: regex }, { note: regex }];
     }
 
-    // Compute total sum and count for the filtered result using aggregation
-    // Cast client/project to ObjectId in aggregation match if present
-    const aggMatch = { ...query };
-    if (aggMatch.client) aggMatch.client = new (await import("mongoose")).default.Types.ObjectId(aggMatch.client);
-    if (aggMatch.project) aggMatch.project = new (await import("mongoose")).default.Types.ObjectId(aggMatch.project);
+    const aggMatch = {
+      ...query,
+      user: new mongoose.Types.ObjectId(user._id),
+    };
+    if (aggMatch.client) aggMatch.client = new mongoose.Types.ObjectId(aggMatch.client);
+    if (aggMatch.project) aggMatch.project = new mongoose.Types.ObjectId(aggMatch.project);
 
     const totalAgg = await Payment.aggregate([
       { $match: aggMatch },

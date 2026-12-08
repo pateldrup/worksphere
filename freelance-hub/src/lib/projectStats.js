@@ -9,26 +9,30 @@ import { Task, Project, Payment } from "@/models";
  *   Saves the recalculated progress on the Project document.
  *
  * @param {string|import("mongoose").Types.ObjectId} projectId - The MongoDB ObjectId of the Project.
+ * @param {string|import("mongoose").Types.ObjectId} [userId] - Optional owner User ObjectId for tenant scoping.
  * @returns {Promise<number>} - The updated progress percentage (0 - 100).
  */
-export async function recalculateProjectProgress(projectId) {
+export async function recalculateProjectProgress(projectId, userId) {
   if (!projectId) return 0;
 
-  const totalTasks = await Task.countDocuments({ project: projectId });
+  const taskFilter = userId ? { project: projectId, user: userId } : { project: projectId };
+  const projectFilter = userId ? { _id: projectId, user: userId } : { _id: projectId };
+
+  const totalTasks = await Task.countDocuments(taskFilter);
 
   if (totalTasks === 0) {
-    await Project.findByIdAndUpdate(projectId, { progress: 0 });
+    await Project.findOneAndUpdate(projectFilter, { progress: 0 });
     return 0;
   }
 
   const completedTasks = await Task.countDocuments({
-    project: projectId,
+    ...taskFilter,
     status: "Completed",
   });
 
   const progress = Math.min(100, Math.max(0, Math.round((completedTasks / totalTasks) * 100)));
 
-  await Project.findByIdAndUpdate(projectId, { progress });
+  await Project.findOneAndUpdate(projectFilter, { progress });
   return progress;
 }
 
@@ -45,12 +49,14 @@ export async function recalculateProjectProgress(projectId) {
  *     - "Fully Paid" if totalPaid >= agreedAmount
  *
  * @param {string|import("mongoose").Types.ObjectId} projectId - The MongoDB ObjectId of the Project.
+ * @param {string|import("mongoose").Types.ObjectId} [userId] - Optional owner User ObjectId for tenant scoping.
  * @returns {Promise<{agreedAmount: number, totalPaid: number, paidAmount: number, outstanding: number, paymentStatus: "Unpaid"|"Partially Paid"|"Fully Paid", paymentProgress: number}|null>}
  */
-export async function getProjectFinancials(projectId) {
+export async function getProjectFinancials(projectId, userId) {
   if (!projectId) return null;
 
-  const project = await Project.findById(projectId).lean();
+  const projectFilter = userId ? { _id: projectId, user: userId } : { _id: projectId };
+  const project = await Project.findOne(projectFilter).lean();
   if (!project) return null;
 
   const agreedAmount =
@@ -58,7 +64,8 @@ export async function getProjectFinancials(projectId) {
       ? project.agreedAmount
       : project.budget || 0;
 
-  const payments = await Payment.find({ project: projectId }).select("amount").lean();
+  const paymentFilter = userId ? { project: projectId, user: userId } : { project: projectId };
+  const payments = await Payment.find(paymentFilter).select("amount").lean();
   const totalPaid = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
   const outstanding = Math.max(0, agreedAmount - totalPaid);
 

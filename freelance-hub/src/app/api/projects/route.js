@@ -3,12 +3,18 @@ export const dynamic = "force-dynamic";
 import connectDB from "@/lib/db";
 import { Project, Client, Payment } from "@/models";
 import { createProjectSchema } from "@/validators";
+import { getCurrentUser } from "@/lib/auth";
 import { successResponse, errorResponse, handleError, isValidObjectId, escapeRegex } from "@/lib/api";
 import { logActivity } from "@/lib/activity";
 
-// GET /api/projects - List all projects with payment status and financials
+// GET /api/projects - List current user's projects with payment status and financials
 export async function GET(request) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
 
     const { searchParams } = new URL(request.url);
@@ -16,7 +22,7 @@ export async function GET(request) {
     const client = searchParams.get("client");
     const status = searchParams.get("status");
 
-    const query = {};
+    const query = { user: user._id };
     if (client) {
       if (!isValidObjectId(client)) {
         return errorResponse("Invalid Client ID format", 400);
@@ -37,7 +43,12 @@ export async function GET(request) {
 
     // Fetch payments for these projects to compute financials
     const projectIds = projects.map((p) => p._id);
-    const payments = await Payment.find({ project: { $in: projectIds } }).select("project amount").lean();
+    const payments = await Payment.find({
+      user: user._id,
+      project: { $in: projectIds },
+    })
+      .select("project amount")
+      .lean();
 
     const paymentsByProject = payments.reduce((acc, p) => {
       const pid = p.project.toString();
@@ -77,23 +88,34 @@ export async function GET(request) {
   }
 }
 
-// POST /api/projects - Create a new project
+// POST /api/projects - Create a new project for the current user
 export async function POST(request) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
 
     const body = await request.json();
     const validatedData = createProjectSchema.parse(body);
 
-    // Verify client exists
-    const clientExists = await Client.findById(validatedData.client);
+    // Verify client exists and belongs to the current user
+    const clientExists = await Client.findOne({
+      _id: validatedData.client,
+      user: user._id,
+    });
     if (!clientExists) {
       return errorResponse("The specified client does not exist", 404);
     }
 
-    const project = await Project.create(validatedData);
+    const project = await Project.create({
+      ...validatedData,
+      user: user._id,
+    });
 
-    await logActivity(project._id, "project", `Project "${project.title}" created`);
+    await logActivity(project._id, "project", `Project "${project.title}" created`, user._id);
 
     return successResponse(project, 201);
   } catch (error) {

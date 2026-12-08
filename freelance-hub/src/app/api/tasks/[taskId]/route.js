@@ -3,13 +3,19 @@ export const dynamic = "force-dynamic";
 import connectDB from "@/lib/db";
 import { Task, Project } from "@/models";
 import { updateTaskSchema } from "@/validators";
+import { getCurrentUser } from "@/lib/auth";
 import { successResponse, errorResponse, handleError, isValidObjectId } from "@/lib/api";
 import { recalculateProjectProgress } from "@/lib/projectStats";
 import { logActivity } from "@/lib/activity";
 
-// GET /api/tasks/[taskId] - Get a single task
+// GET /api/tasks/[taskId] - Get a single task (user-scoped)
 export async function GET(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { taskId } = await params;
 
@@ -17,7 +23,9 @@ export async function GET(request, { params }) {
       return errorResponse("Invalid Task ID format", 400);
     }
 
-    const task = await Task.findById(taskId).populate("project", "title").lean();
+    const task = await Task.findOne({ _id: taskId, user: user._id })
+      .populate("project", "title")
+      .lean();
     if (!task) {
       return errorResponse("Task not found", 404);
     }
@@ -28,9 +36,14 @@ export async function GET(request, { params }) {
   }
 }
 
-// PUT /api/tasks/[taskId] - Update a task (status change, editing fields, completion timestamp)
+// PUT /api/tasks/[taskId] - Update a task (user-scoped)
 export async function PUT(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { taskId } = await params;
 
@@ -38,7 +51,7 @@ export async function PUT(request, { params }) {
       return errorResponse("Invalid Task ID format", 400);
     }
 
-    const task = await Task.findById(taskId);
+    const task = await Task.findOne({ _id: taskId, user: user._id });
     if (!task) {
       return errorResponse("Task not found", 404);
     }
@@ -48,7 +61,9 @@ export async function PUT(request, { params }) {
 
     // Business Logic: Task deadline cannot be before project startDate (400 error)
     if (validatedData.deadline) {
-      const parentProject = await Project.findById(task.project).select("startDate").lean();
+      const parentProject = await Project.findOne({ _id: task.project, user: user._id })
+        .select("startDate")
+        .lean();
       if (parentProject?.startDate && new Date(validatedData.deadline) < new Date(parentProject.startDate)) {
         return errorResponse("Task deadline cannot be before project start date", 400);
       }
@@ -63,20 +78,24 @@ export async function PUT(request, { params }) {
       }
     }
 
-    const updatedTask = await Task.findByIdAndUpdate(taskId, validatedData, {
-      new: true,
-      runValidators: true,
-    });
+    const updatedTask = await Task.findOneAndUpdate(
+      { _id: taskId, user: user._id },
+      validatedData,
+      {
+        new: true,
+        runValidators: true,
+      }
+    );
 
     // Recalculate parent project progress using reusable function from src/lib/projectStats.js
-    const projectProgress = await recalculateProjectProgress(task.project);
+    const projectProgress = await recalculateProjectProgress(task.project, user._id);
 
     // Log activity
     const message =
       validatedData.status && validatedData.status !== task.status
         ? `${task.type || "Task"} "${updatedTask.title}" moved to ${updatedTask.status}`
         : `${task.type || "Task"} "${updatedTask.title}" updated`;
-    await logActivity(task.project, "task", message);
+    await logActivity(task.project, "task", message, user._id);
 
     const now = new Date();
     const isOverdue = Boolean(
@@ -97,9 +116,14 @@ export async function PUT(request, { params }) {
   }
 }
 
-// DELETE /api/tasks/[taskId] - Delete task and update project progress
+// DELETE /api/tasks/[taskId] - Delete task and update project progress (user-scoped)
 export async function DELETE(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { taskId } = await params;
 
@@ -107,17 +131,17 @@ export async function DELETE(request, { params }) {
       return errorResponse("Invalid Task ID format", 400);
     }
 
-    const task = await Task.findById(taskId);
+    const task = await Task.findOne({ _id: taskId, user: user._id });
     if (!task) {
       return errorResponse("Task not found", 404);
     }
 
     const projectId = task.project;
 
-    await Task.findByIdAndDelete(taskId);
+    await Task.findOneAndDelete({ _id: taskId, user: user._id });
 
     // Recalculate parent project progress using reusable function from src/lib/projectStats.js
-    const projectProgress = await recalculateProjectProgress(projectId);
+    const projectProgress = await recalculateProjectProgress(projectId, user._id);
 
     return successResponse({
       message: "Task successfully deleted",

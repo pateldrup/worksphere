@@ -1,20 +1,21 @@
 import mongoose from "mongoose";
 import connectDB from "@/lib/db";
 import { Project } from "@/models";
+import { getCurrentUser } from "@/lib/auth";
 import { successResponse, errorResponse, handleError, isValidObjectId } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
 /**
- * GET /api/reports - Financial and project reporting using MongoDB aggregation
- * Query filters supported:
- *  - client: MongoDB ObjectId of the client
- *  - status: Project status (Planning, In Progress, On Hold, Completed, Cancelled)
- *  - from / startDate: Start date filter for project startDate or deadline
- *  - to / endDate: End date filter for project startDate or deadline
+ * GET /api/reports - Financial and project reporting using MongoDB aggregation (user-scoped)
  */
 export async function GET(request) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
 
     const { searchParams } = new URL(request.url);
@@ -23,7 +24,8 @@ export async function GET(request) {
     const from = searchParams.get("from") || searchParams.get("startDate");
     const to = searchParams.get("to") || searchParams.get("endDate");
 
-    const matchStage = {};
+    const userObjectId = new mongoose.Types.ObjectId(user._id);
+    const matchStage = { user: userObjectId };
 
     // 1. Client filter
     if (client && client !== "all") {
@@ -93,15 +95,25 @@ export async function GET(request) {
       }
     }
 
-    // Aggregation pipeline: lookup client and payments, compute paid & outstanding
+    // Aggregation pipeline: lookup client and payments for this user
     const pipeline = [
       { $match: matchStage },
-      // Lookup client details
       {
         $lookup: {
           from: "clients",
-          localField: "client",
-          foreignField: "_id",
+          let: { clientId: "$client" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$_id", "$$clientId"] },
+                    { $eq: ["$user", userObjectId] },
+                  ],
+                },
+              },
+            },
+          ],
           as: "clientData",
         },
       },
@@ -111,16 +123,25 @@ export async function GET(request) {
           preserveNullAndEmptyArrays: true,
         },
       },
-      // Lookup payments for project
       {
         $lookup: {
           from: "payments",
-          localField: "_id",
-          foreignField: "project",
+          let: { projectId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$project", "$$projectId"] },
+                    { $eq: ["$user", userObjectId] },
+                  ],
+                },
+              },
+            },
+          ],
           as: "payments",
         },
       },
-      // Calculate financial sums
       {
         $addFields: {
           budget: { $ifNull: ["$budget", 0] },
@@ -150,7 +171,6 @@ export async function GET(request) {
 
     const rawProjects = await Project.aggregate(pipeline);
 
-    // Format rows { projectTitle, clientName, status, budget, agreedAmount, paid, outstanding, deadline }
     const rows = rawProjects.map((p) => ({
       _id: p._id,
       projectTitle: p.projectTitle || p.title,
@@ -170,7 +190,6 @@ export async function GET(request) {
       createdAt: p.createdAt,
     }));
 
-    // Summary totals (project count, total budget, total paid, total outstanding)
     const summary = {
       projectCount: rows.length,
       totalProjects: rows.length,
@@ -182,7 +201,7 @@ export async function GET(request) {
 
     return successResponse({
       rows,
-      projects: rows, // alias for backwards compatibility
+      projects: rows,
       summary,
     });
   } catch (error) {

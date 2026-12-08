@@ -3,11 +3,17 @@ export const dynamic = "force-dynamic";
 import connectDB from "@/lib/db";
 import { Client, Project, Task, Deliverable, Payment, Activity, Comment } from "@/models";
 import { updateClientSchema } from "@/validators";
+import { getCurrentUser } from "@/lib/auth";
 import { successResponse, errorResponse, handleError, isValidObjectId } from "@/lib/api";
 
-// GET /api/clients/[id] - Get client profile, projects, payments, and financial stats
+// GET /api/clients/[id] - Get client profile, projects, payments, and financial stats (user-scoped)
 export async function GET(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { id } = await params;
 
@@ -15,15 +21,15 @@ export async function GET(request, { params }) {
       return errorResponse("Invalid Client ID format", 400);
     }
 
-    const client = await Client.findById(id).lean();
+    const client = await Client.findOne({ _id: id, user: user._id }).lean();
     if (!client) {
       return errorResponse("Client not found", 404);
     }
 
     // Fetch related projects and payments in parallel
     const [projects, payments] = await Promise.all([
-      Project.find({ client: id }).sort({ createdAt: -1 }).lean(),
-      Payment.find({ client: id })
+      Project.find({ client: id, user: user._id }).sort({ createdAt: -1 }).lean(),
+      Payment.find({ client: id, user: user._id })
         .populate("project", "title")
         .sort({ date: -1 })
         .lean(),
@@ -54,9 +60,14 @@ export async function GET(request, { params }) {
   }
 }
 
-// PUT /api/clients/[id] - Update client information
+// PUT /api/clients/[id] - Update client information (user-scoped)
 export async function PUT(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { id } = await params;
 
@@ -67,9 +78,10 @@ export async function PUT(request, { params }) {
     const body = await request.json();
     const validatedData = updateClientSchema.parse(body);
 
-    // If email is provided, check if another client has this email
+    // If email is provided, check if another client owned by this user has this email
     if (validatedData.email) {
       const existing = await Client.findOne({
+        user: user._id,
         email: validatedData.email.toLowerCase(),
         _id: { $ne: id },
       });
@@ -82,10 +94,14 @@ export async function PUT(request, { params }) {
       }
     }
 
-    const updatedClient = await Client.findByIdAndUpdate(id, validatedData, {
-      new: true,
-      runValidators: true,
-    });
+    const updatedClient = await Client.findOneAndUpdate(
+      { _id: id, user: user._id },
+      validatedData,
+      {
+        new: true,
+        runValidators: true,
+      }
+    );
 
     if (!updatedClient) {
       return errorResponse("Client not found", 404);
@@ -97,9 +113,14 @@ export async function PUT(request, { params }) {
   }
 }
 
-// DELETE /api/clients/[id] - Cascade delete client & all associated projects, tasks, deliverables, payments
+// DELETE /api/clients/[id] - Cascade delete user's client & all associated projects, tasks, deliverables, payments
 export async function DELETE(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { id } = await params;
 
@@ -107,29 +128,30 @@ export async function DELETE(request, { params }) {
       return errorResponse("Invalid Client ID format", 400);
     }
 
-    const client = await Client.findById(id);
+    const client = await Client.findOne({ _id: id, user: user._id });
     if (!client) {
       return errorResponse("Client not found", 404);
     }
 
-    // Identify all associated projects
-    const projects = await Project.find({ client: id }).select("_id").lean();
+    // Identify all associated projects belonging to this user
+    const projects = await Project.find({ client: id, user: user._id }).select("_id").lean();
     const projectIds = projects.map((p) => p._id);
 
-    // Cascade delete across all related collections
+    // Cascade delete across all related collections scoped by user
     const [tasksRes, deliverablesRes, paymentsRes, projectsRes] = await Promise.all([
-      Task.deleteMany({ project: { $in: projectIds } }),
-      Deliverable.deleteMany({ project: { $in: projectIds } }),
+      Task.deleteMany({ user: user._id, project: { $in: projectIds } }),
+      Deliverable.deleteMany({ user: user._id, project: { $in: projectIds } }),
       Payment.deleteMany({
+        user: user._id,
         $or: [{ client: id }, { project: { $in: projectIds } }],
       }),
       Activity.deleteMany({ project: { $in: projectIds } }),
       Comment.deleteMany({ project: { $in: projectIds } }),
-      Project.deleteMany({ client: id }),
+      Project.deleteMany({ client: id, user: user._id }),
     ]);
 
     // Finally delete the client
-    await Client.findByIdAndDelete(id);
+    await Client.findOneAndDelete({ _id: id, user: user._id });
 
     return successResponse({
       message: "Client and all associated projects, tasks, deliverables, and payments successfully deleted",

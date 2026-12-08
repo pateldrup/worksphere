@@ -3,12 +3,18 @@ export const dynamic = "force-dynamic";
 import connectDB from "@/lib/db";
 import { Deliverable } from "@/models";
 import { updateDeliverableSchema } from "@/validators";
+import { getCurrentUser } from "@/lib/auth";
 import { successResponse, errorResponse, handleError, isValidObjectId } from "@/lib/api";
 import { logActivity } from "@/lib/activity";
 
-// GET /api/deliverables/[deliverableId] - Get a single deliverable
+// GET /api/deliverables/[deliverableId] - Get a single deliverable (user-scoped)
 export async function GET(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { deliverableId } = await params;
 
@@ -16,7 +22,12 @@ export async function GET(request, { params }) {
       return errorResponse("Invalid Deliverable ID format", 400);
     }
 
-    const deliverable = await Deliverable.findById(deliverableId).populate("project", "title").lean();
+    const deliverable = await Deliverable.findOne({
+      _id: deliverableId,
+      user: user._id,
+    })
+      .populate("project", "title")
+      .lean();
     if (!deliverable) {
       return errorResponse("Deliverable not found", 404);
     }
@@ -27,9 +38,14 @@ export async function GET(request, { params }) {
   }
 }
 
-// PUT /api/deliverables/[deliverableId] - Update deliverable or change status with history tracking
+// PUT /api/deliverables/[deliverableId] - Update deliverable or change status with history tracking (user-scoped)
 export async function PUT(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { deliverableId } = await params;
 
@@ -37,7 +53,10 @@ export async function PUT(request, { params }) {
       return errorResponse("Invalid Deliverable ID format", 400);
     }
 
-    const deliverable = await Deliverable.findById(deliverableId);
+    const deliverable = await Deliverable.findOne({
+      _id: deliverableId,
+      user: user._id,
+    });
     if (!deliverable) {
       return errorResponse("Deliverable not found", 404);
     }
@@ -75,8 +94,8 @@ export async function PUT(request, { params }) {
 
     delete validatedData.note;
 
-    const updatedDeliverable = await Deliverable.findByIdAndUpdate(
-      deliverableId,
+    const updatedDeliverable = await Deliverable.findOneAndUpdate(
+      { _id: deliverableId, user: user._id },
       validatedData,
       {
         new: true,
@@ -88,7 +107,7 @@ export async function PUT(request, { params }) {
       validatedData.status && validatedData.status !== deliverable.status
         ? `Deliverable "${updatedDeliverable.title}" status changed to ${updatedDeliverable.status}`
         : `Deliverable "${updatedDeliverable.title}" updated`;
-    await logActivity(deliverable.project, "deliverable", message);
+    await logActivity(deliverable.project, "deliverable", message, user._id);
 
     return successResponse(updatedDeliverable);
   } catch (error) {
@@ -96,9 +115,14 @@ export async function PUT(request, { params }) {
   }
 }
 
-// DELETE /api/deliverables/[deliverableId] - Delete deliverable
+// DELETE /api/deliverables/[deliverableId] - Delete deliverable (user-scoped)
 export async function DELETE(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { deliverableId } = await params;
 
@@ -106,17 +130,21 @@ export async function DELETE(request, { params }) {
       return errorResponse("Invalid Deliverable ID format", 400);
     }
 
-    const deliverable = await Deliverable.findById(deliverableId);
+    const deliverable = await Deliverable.findOne({
+      _id: deliverableId,
+      user: user._id,
+    });
     if (!deliverable) {
       return errorResponse("Deliverable not found", 404);
     }
 
-    await Deliverable.findByIdAndDelete(deliverableId);
+    await Deliverable.findOneAndDelete({ _id: deliverableId, user: user._id });
 
     await logActivity(
       deliverable.project,
       "deliverable",
-      `Deliverable "${deliverable.title}" deleted`
+      `Deliverable "${deliverable.title}" deleted`,
+      user._id
     );
 
     return successResponse({

@@ -3,12 +3,18 @@ export const dynamic = "force-dynamic";
 import connectDB from "@/lib/db";
 import { Comment, Project } from "@/models";
 import { createCommentSchema } from "@/validators";
+import { getCurrentUser } from "@/lib/auth";
 import { successResponse, errorResponse, handleError, isValidObjectId } from "@/lib/api";
 import { logActivity } from "@/lib/activity";
 
-// GET /api/projects/[id]/comments - List all comments on a project
+// GET /api/projects/[id]/comments - List all comments on a user's project
 export async function GET(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { id } = await params;
 
@@ -16,7 +22,7 @@ export async function GET(request, { params }) {
       return errorResponse("Invalid Project ID format", 400);
     }
 
-    const projectExists = await Project.exists({ _id: id });
+    const projectExists = await Project.exists({ _id: id, user: user._id });
     if (!projectExists) {
       return errorResponse("Project not found", 404);
     }
@@ -34,9 +40,14 @@ export async function GET(request, { params }) {
   }
 }
 
-// POST /api/projects/[id]/comments - Add a new comment to a project
+// POST /api/projects/[id]/comments - Add a new comment to a user's project
 export async function POST(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { id } = await params;
 
@@ -44,7 +55,7 @@ export async function POST(request, { params }) {
       return errorResponse("Invalid Project ID format", 400);
     }
 
-    const projectExists = await Project.exists({ _id: id });
+    const projectExists = await Project.exists({ _id: id, user: user._id });
     if (!projectExists) {
       return errorResponse("Project not found", 404);
     }
@@ -53,16 +64,18 @@ export async function POST(request, { params }) {
     const validatedData = createCommentSchema.parse(body);
 
     const comment = await Comment.create({
+      user: user._id,
       project: id,
       content: validatedData.content,
-      author: validatedData.author || "Freelancer",
+      author: validatedData.author || user.name || "Freelancer",
     });
 
     // Automatically log this as an activity on the project
     await logActivity(
       id,
       "comment",
-      `New note/comment added by ${comment.author}`
+      `New note/comment added by ${comment.author}`,
+      user._id
     );
 
     return successResponse(comment, 201);

@@ -15,12 +15,29 @@ function report(stepName, passed, detail = "") {
   }
 }
 
+function extractAuthCookie(response) {
+  const rawSetCookie =
+    typeof response.headers.getSetCookie === "function"
+      ? response.headers.getSetCookie().join("; ")
+      : response.headers.get("set-cookie") || "";
+
+  const match = rawSetCookie.match(/token=([^;]+)/);
+  return match ? `token=${match[1]}` : "";
+}
+
 async function runSmokeTests() {
   console.log("==================================================");
   console.log("           FREELANCEHUB SMOKE TEST SUITE          ");
   console.log(`Target Server: ${BASE_URL}`);
   console.log("==================================================\n");
 
+  const uniqueTag = Date.now();
+  const userAEmail = `smoke-a-${uniqueTag}@testcompany.io`;
+  const userBEmail = `smoke-b-${uniqueTag}@testcompany.io`;
+  const userPassword = "SmokeTest@1234";
+
+  let userACookie = "";
+  let userBCookie = "";
   let testClientId = null;
   let testProjectId = null;
   let testTaskId = null;
@@ -44,10 +61,85 @@ async function runSmokeTests() {
       process.exit(1);
     }
 
+    // 0b. Unauthenticated API request must return 401
+    const unauthRes = await fetch(`${BASE_URL}/api/clients`);
+    report(
+      "0b. Reject Unauthenticated API Request (GET /api/clients)",
+      unauthRes.status === 401,
+      `Status: ${unauthRes.status}`
+    );
+
+    // 0c. Signup User A
+    const signupRes = await fetch(`${BASE_URL}/api/auth/signup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Smoke User A",
+        email: userAEmail,
+        password: userPassword,
+      }),
+    });
+    const signupJson = await signupRes.json();
+    const signupOk =
+      signupRes.status === 201 &&
+      signupJson.success &&
+      signupJson.data?.user?.email === userAEmail &&
+      signupJson.data?.user?.passwordHash === undefined;
+    report("0c. Signup User (POST /api/auth/signup)", signupOk, `Status: ${signupRes.status}`);
+
+    // 0d. Duplicate Signup must return 409
+    const dupRes = await fetch(`${BASE_URL}/api/auth/signup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Smoke User A Dup",
+        email: userAEmail,
+        password: userPassword,
+      }),
+    });
+    report("0d. Reject Duplicate Email Signup (POST /api/auth/signup)", dupRes.status === 409, `Status: ${dupRes.status}`);
+
+    // 0e. Login User A & capture JWT Cookie
+    const loginRes = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: userAEmail,
+        password: userPassword,
+      }),
+    });
+    const loginJson = await loginRes.json();
+    userACookie = extractAuthCookie(loginRes);
+    const loginOk =
+      loginRes.status === 200 &&
+      loginJson.success &&
+      Boolean(userACookie) &&
+      loginJson.data?.user?.passwordHash === undefined;
+    report("0e. Login & Receive HttpOnly Cookie (POST /api/auth/login)", loginOk, `Status: ${loginRes.status}`);
+
+    if (!userACookie) throw new Error("Failed to receive auth cookie on login; aborting tests.");
+
+    // 0f. GET /api/auth/me
+    const meRes = await fetch(`${BASE_URL}/api/auth/me`, {
+      headers: { Cookie: userACookie },
+    });
+    const meJson = await meRes.json();
+    const meOk =
+      meRes.status === 200 &&
+      meJson.success &&
+      meJson.data?.user?.email === userAEmail &&
+      meJson.data?.user?.passwordHash === undefined;
+    report("0f. Get Current User (GET /api/auth/me)", meOk, `User: ${meJson.data?.user?.email}`);
+
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Cookie: userACookie,
+    };
+
     // 1. Create Client
     const clientPayload = {
-      name: `Smoke Tester ${Date.now()}`,
-      email: `smoke-${Date.now()}@testcompany.io`,
+      name: `Smoke Tester ${uniqueTag}`,
+      email: `client-${uniqueTag}@testcompany.io`,
       phone: "+91 99999 88888",
       companyName: "Smoke Testing Corp",
       contactDetails: {
@@ -59,7 +151,7 @@ async function runSmokeTests() {
 
     const clientRes = await fetch(`${BASE_URL}/api/clients`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify(clientPayload),
     });
     const clientJson = await clientRes.json();
@@ -72,7 +164,7 @@ async function runSmokeTests() {
     // 2. Create Project
     const projectPayload = {
       client: testClientId,
-      title: `Smoke Test Platform ${Date.now()}`,
+      title: `Smoke Test Platform ${uniqueTag}`,
       description: "Automated smoke validation project.",
       budget: 100000,
       agreedAmount: 100000,
@@ -84,7 +176,7 @@ async function runSmokeTests() {
 
     const projRes = await fetch(`${BASE_URL}/api/projects`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify(projectPayload),
     });
     const projJson = await projRes.json();
@@ -106,7 +198,7 @@ async function runSmokeTests() {
 
     const taskRes = await fetch(`${BASE_URL}/api/projects/${testProjectId}/tasks`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify(taskPayload),
     });
     const taskJson = await taskRes.json();
@@ -117,7 +209,7 @@ async function runSmokeTests() {
     // 4. Mark Task Completed & Verify Project Progress Updates
     const taskUpdateRes = await fetch(`${BASE_URL}/api/tasks/${testTaskId}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({ status: "Completed" }),
     });
     const taskUpdateJson = await taskUpdateRes.json();
@@ -145,7 +237,7 @@ async function runSmokeTests() {
 
     const delivRes = await fetch(`${BASE_URL}/api/projects/${testProjectId}/deliverables`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify(delivPayload),
     });
     const delivJson = await delivRes.json();
@@ -165,7 +257,7 @@ async function runSmokeTests() {
     // 6. Change Deliverable Status & Verify History Grows
     const delivUpdateRes = await fetch(`${BASE_URL}/api/deliverables/${testDeliverableId}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({
         status: "Submitted",
         note: "Updated blueprint for lead signoff",
@@ -193,7 +285,7 @@ async function runSmokeTests() {
 
     const payValidRes = await fetch(`${BASE_URL}/api/projects/${testProjectId}/payments`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify(payValidPayload),
     });
     const payValidJson = await payValidRes.json();
@@ -207,7 +299,7 @@ async function runSmokeTests() {
       `Recorded ₹40,000 (Status: ${payValidRes.status})`
     );
 
-    // 8. Create Payment Exceeding agreedAmount (Current: 40,000; Attempt: 70,000; Outstanding: 60,000 -> Must return 400)
+    // 8. Create Payment Exceeding agreedAmount (Must return 400)
     const payExcessPayload = {
       amount: 70000,
       type: "Milestone",
@@ -217,7 +309,7 @@ async function runSmokeTests() {
 
     const payExcessRes = await fetch(`${BASE_URL}/api/projects/${testProjectId}/payments`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify(payExcessPayload),
     });
     const payExcessJson = await payExcessRes.json();
@@ -231,57 +323,107 @@ async function runSmokeTests() {
       `Rejected with HTTP 400: "${payExcessJson.message || payExcessJson.error}"`
     );
 
-    // 9. Verify GET /api/dashboard Returns Success
-    const dashRes = await fetch(`${BASE_URL}/api/dashboard`);
+    // 9. Verify GET /api/dashboard Returns Success (Scoped to User A)
+    const dashRes = await fetch(`${BASE_URL}/api/dashboard`, {
+      headers: { Cookie: userACookie },
+    });
     const dashJson = await dashRes.json();
     const dashSuccess =
       dashRes.status === 200 &&
       dashJson.success &&
-      typeof dashJson.data?.totalEarnings === "number" &&
-      typeof dashJson.data?.totalOutstanding === "number" &&
+      dashJson.data?.totalEarnings === 40000 &&
+      dashJson.data?.totalOutstanding === 60000 &&
       Array.isArray(dashJson.data?.projectStatusDistribution);
     report(
-      "9. Dashboard Aggregation Pipeline (GET /api/dashboard)",
+      "9. Dashboard Aggregation Pipeline Scoped to User (GET /api/dashboard)",
       dashSuccess,
       `Status: ${dashRes.status}, Total Earnings: ₹${dashJson.data?.totalEarnings}`
     );
 
-    // 10. Verify GET /api/reports Returns Success
-    const repRes = await fetch(`${BASE_URL}/api/reports`);
+    // 10. Verify GET /api/reports Returns Success (Scoped to User A)
+    const repRes = await fetch(`${BASE_URL}/api/reports`, {
+      headers: { Cookie: userACookie },
+    });
     const repJson = await repRes.json();
     const repSuccess =
       repRes.status === 200 &&
       repJson.success &&
-      (Array.isArray(repJson.data?.rows) || Array.isArray(repJson.data?.projects)) &&
-      typeof repJson.data?.summary?.totalPaid === "number";
+      Array.isArray(repJson.data?.rows) &&
+      repJson.data.rows.length === 1 &&
+      repJson.data?.summary?.totalPaid === 40000;
     report(
-      "10. Reports Aggregation & Audit Totals (GET /api/reports)",
+      "10. Reports Aggregation & Audit Totals Scoped to User (GET /api/reports)",
       repSuccess,
       `Status: ${repRes.status}, Projects in Report: ${repJson.data?.rows?.length || 0}`
+    );
+
+    // 10b. Verify Cross-User Data Isolation (User B receives 404 for User A's records)
+    const signupBRes = await fetch(`${BASE_URL}/api/auth/signup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Smoke User B",
+        email: userBEmail,
+        password: userPassword,
+      }),
+    });
+    userBCookie = extractAuthCookie(signupBRes);
+    const otherClientRes = await fetch(`${BASE_URL}/api/clients/${testClientId}`, {
+      headers: { Cookie: userBCookie },
+    });
+    const otherProjRes = await fetch(`${BASE_URL}/api/projects/${testProjectId}`, {
+      headers: { Cookie: userBCookie },
+    });
+    report(
+      "10b. Cross-User Data Isolation Returns 404",
+      otherClientRes.status === 404 && otherProjRes.status === 404,
+      `Client: ${otherClientRes.status}, Project: ${otherProjRes.status}`
     );
 
     // 11. Delete Client (Cascade Deletion)
     const delClientRes = await fetch(`${BASE_URL}/api/clients/${testClientId}`, {
       method: "DELETE",
+      headers: { Cookie: userACookie },
     });
     const delClientJson = await delClientRes.json();
     const clientDeleted = delClientRes.status === 200 && delClientJson.success;
     report("11. Cascade Delete Client (DELETE /api/clients/:id)", clientDeleted, `Status: ${delClientRes.status}`);
 
     // 12. Confirm Related Project & Deliverable Removed (No Orphan Records)
-    const checkProjRes = await fetch(`${BASE_URL}/api/projects/${testProjectId}`);
-    const checkDelivRes = await fetch(`${BASE_URL}/api/deliverables/${testDeliverableId}`);
-    const checkTaskRes = await fetch(`${BASE_URL}/api/tasks/${testTaskId}`);
+    const checkProjRes = await fetch(`${BASE_URL}/api/projects/${testProjectId}`, {
+      headers: { Cookie: userACookie },
+    });
+    const checkDelivRes = await fetch(`${BASE_URL}/api/deliverables/${testDeliverableId}`, {
+      headers: { Cookie: userACookie },
+    });
+    const checkTaskRes = await fetch(`${BASE_URL}/api/tasks/${testTaskId}`, {
+      headers: { Cookie: userACookie },
+    });
 
     const orphanedCleaned =
       checkProjRes.status === 404 &&
-      (checkDelivRes.status === 404 || checkDelivRes.status === 400) &&
-      (checkTaskRes.status === 404 || checkTaskRes.status === 400);
+      checkDelivRes.status === 404 &&
+      checkTaskRes.status === 404;
 
     report(
       "12. Confirm Cascaded Data Removal (No Orphan Records)",
       orphanedCleaned,
       `Project 404: ${checkProjRes.status === 404}`
+    );
+
+    // 13. Logout clears session cookie
+    const logoutRes = await fetch(`${BASE_URL}/api/auth/logout`, {
+      method: "POST",
+      headers: { Cookie: userACookie },
+    });
+    const rawLogoutCookie =
+      typeof logoutRes.headers.getSetCookie === "function"
+        ? logoutRes.headers.getSetCookie().join("; ")
+        : logoutRes.headers.get("set-cookie") || "";
+    report(
+      "13. Logout Clears Auth Cookie (POST /api/auth/logout)",
+      logoutRes.status === 200 && rawLogoutCookie.includes("Max-Age=0"),
+      `Status: ${logoutRes.status}`
     );
   } catch (err) {
     report("Execution Exception", false, err.message);

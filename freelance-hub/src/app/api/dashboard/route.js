@@ -1,33 +1,29 @@
+import mongoose from "mongoose";
 import connectDB from "@/lib/db";
 import { Project, Payment, Task } from "@/models";
-import { successResponse, handleError } from "@/lib/api";
+import { getCurrentUser } from "@/lib/auth";
+import { successResponse, errorResponse, handleError } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
 /**
- * GET /api/dashboard - Aggregated analytics and reporting via MongoDB pipelines.
- *
- * Runs 8 queries in parallel via Promise.all:
- *  1. Total Lifetime Earnings: Sum of all payments via Payment.aggregate $group.
- *  2. Total Outstanding Balance: Non-cancelled projects, $lookup payments, $max(0, agreedAmount - paid).
- *  3. Project Status Distribution: Group by status, guaranteeing all 5 statuses present.
- *  4. Overdue Tasks Count: Tasks with deadline < today and status != Completed.
- *  5. 6-Month Earnings History: Monthly grouped payments, filling 0s for missing months.
- *  6. Upcoming Tasks (next 14 days, non-completed).
- *  7. Upcoming Projects (next 14 days, active).
- *  8. Recent 5 Payments with client and project populated.
- *
- * @returns {Promise<NextResponse>} Standard success response with aggregated dashboard payload
+ * GET /api/dashboard - Aggregated analytics and reporting via MongoDB pipelines (user-scoped).
  */
-export async function GET() {
+export async function GET(request) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
 
+    const userObjectId = new mongoose.Types.ObjectId(user._id);
     const now = new Date();
     const in14Days = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
     const sixMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 5, 1);
 
-    // Run independent queries in parallel with Promise.all
+    // Run independent queries in parallel with Promise.all, all scoped to userObjectId
     const [
       totalEarningsAgg,
       outstandingAgg,
@@ -38,8 +34,11 @@ export async function GET() {
       upcomingProjects,
       recentPayments,
     ] = await Promise.all([
-      // 1. Total Earnings: Sum of all payments via aggregation
+      // 1. Total Earnings: Sum of current user's payments
       Payment.aggregate([
+        {
+          $match: { user: userObjectId },
+        },
         {
           $group: {
             _id: null,
@@ -48,18 +47,30 @@ export async function GET() {
         },
       ]),
 
-      // 2. Total Outstanding: Sum of (agreedAmount - paid) over non-cancelled projects, never negative
+      // 2. Total Outstanding: Sum of (agreedAmount - paid) over user's non-cancelled projects, never negative
       Project.aggregate([
         {
           $match: {
+            user: userObjectId,
             status: { $ne: "Cancelled" },
           },
         },
         {
           $lookup: {
             from: "payments",
-            localField: "_id",
-            foreignField: "project",
+            let: { projectId: "$_id" },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $and: [
+                      { $eq: ["$project", "$$projectId"] },
+                      { $eq: ["$user", userObjectId] },
+                    ],
+                  },
+                },
+              },
+            ],
             as: "payments",
           },
         },
@@ -86,8 +97,11 @@ export async function GET() {
         },
       ]),
 
-      // 3. Project Status Distribution: Group by status
+      // 3. Project Status Distribution: Group by status for current user
       Project.aggregate([
+        {
+          $match: { user: userObjectId },
+        },
         {
           $group: {
             _id: "$status",
@@ -96,16 +110,18 @@ export async function GET() {
         },
       ]),
 
-      // 4. Overdue Tasks Count: deadline < today, status != Completed
+      // 4. Overdue Tasks Count: deadline < today, status != Completed for current user
       Task.countDocuments({
+        user: user._id,
         deadline: { $lt: now },
         status: { $ne: "Completed" },
       }),
 
-      // 5. Monthly Earnings: Group by year and month for the last 6 months
+      // 5. Monthly Earnings: Group by year and month for the last 6 months for current user
       Payment.aggregate([
         {
           $match: {
+            user: userObjectId,
             date: { $gte: sixMonthsAgo },
           },
         },
@@ -124,8 +140,9 @@ export async function GET() {
         },
       ]),
 
-      // 6. Upcoming Tasks within 14 days
+      // 6. Upcoming Tasks within 14 days for current user
       Task.find({
+        user: user._id,
         deadline: { $gte: now, $lte: in14Days },
         status: { $ne: "Completed" },
       })
@@ -133,16 +150,17 @@ export async function GET() {
         .select("title deadline status priority type project")
         .lean(),
 
-      // 7. Upcoming Projects within 14 days
+      // 7. Upcoming Projects within 14 days for current user
       Project.find({
+        user: user._id,
         deadline: { $gte: now, $lte: in14Days },
         status: { $nin: ["Completed", "Cancelled"] },
       })
         .select("title deadline status priority")
         .lean(),
 
-      // 8. Recent Payments: Last 5 payments with project and client names
-      Payment.find({})
+      // 8. Recent Payments: Last 5 payments for current user
+      Payment.find({ user: user._id })
         .populate("client", "name companyName")
         .populate("project", "title")
         .sort({ date: -1, createdAt: -1 })
@@ -176,7 +194,7 @@ export async function GET() {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const year = d.getFullYear();
       const month = d.getMonth() + 1;
-      const label = `${monthNames[month - 1]} ${year}`; // e.g. "Jun 2026"
+      const label = `${monthNames[month - 1]} ${year}`;
 
       const found = monthlyEarningsAgg.find(
         (m) => m._id.year === year && m._id.month === month

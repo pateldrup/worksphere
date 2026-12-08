@@ -2,6 +2,12 @@ import mongoose from "mongoose";
 
 const ClientSchema = new mongoose.Schema(
   {
+    user: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: [true, "User reference is required"],
+      index: true,
+    },
     name: {
       type: String,
       required: [true, "Client name is required"],
@@ -11,7 +17,6 @@ const ClientSchema = new mongoose.Schema(
     email: {
       type: String,
       required: [true, "Email is required"],
-      unique: true,
       trim: true,
       lowercase: true,
       match: [
@@ -53,8 +58,9 @@ const ClientSchema = new mongoose.Schema(
   }
 );
 
-ClientSchema.index({ name: 1 });
-ClientSchema.index({ companyName: 1 });
+ClientSchema.index({ user: 1, email: 1 }, { unique: true });
+ClientSchema.index({ user: 1, name: 1 });
+ClientSchema.index({ user: 1, companyName: 1 });
 
 const Client = mongoose.models.Client || mongoose.model("Client", ClientSchema);
 

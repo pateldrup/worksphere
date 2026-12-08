@@ -2,6 +2,12 @@ import mongoose from "mongoose";
 
 const PaymentSchema = new mongoose.Schema(
   {
+    user: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: [true, "User reference is required"],
+      index: true,
+    },
     project: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Project",
@@ -49,8 +55,8 @@ const PaymentSchema = new mongoose.Schema(
   }
 );
 
-PaymentSchema.index({ project: 1, date: -1 });
-PaymentSchema.index({ client: 1, date: -1 });
+PaymentSchema.index({ user: 1, project: 1, date: -1 });
+PaymentSchema.index({ user: 1, client: 1, date: -1 });
 
 const Payment = mongoose.models.Payment || mongoose.model("Payment", PaymentSchema);
 

@@ -3,13 +3,19 @@ export const dynamic = "force-dynamic";
 import connectDB from "@/lib/db";
 import { Task, Project } from "@/models";
 import { createTaskSchema } from "@/validators";
+import { getCurrentUser } from "@/lib/auth";
 import { successResponse, errorResponse, handleError, isValidObjectId } from "@/lib/api";
 import { recalculateProjectProgress } from "@/lib/projectStats";
 import { logActivity } from "@/lib/activity";
 
-// GET /api/projects/[id]/tasks - Get all tasks and milestones for a project, sorted by deadline
+// GET /api/projects/[id]/tasks - Get all tasks and milestones for a project, sorted by deadline (user-scoped)
 export async function GET(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { id } = await params;
 
@@ -17,14 +23,16 @@ export async function GET(request, { params }) {
       return errorResponse("Invalid Project ID format", 400);
     }
 
-    const project = await Project.findById(id).select("_id title progress startDate").lean();
+    const project = await Project.findOne({ _id: id, user: user._id })
+      .select("_id title progress startDate")
+      .lean();
     if (!project) {
       return errorResponse("Project not found", 404);
     }
 
     const now = new Date();
 
-    const tasks = await Task.find({ project: id })
+    const tasks = await Task.find({ project: id, user: user._id })
       .sort({ deadline: 1, createdAt: -1 })
       .lean();
 
@@ -59,9 +67,14 @@ export async function GET(request, { params }) {
   }
 }
 
-// POST /api/projects/[id]/tasks - Create a new task or milestone inside a project
+// POST /api/projects/[id]/tasks - Create a new task or milestone inside a user's project
 export async function POST(request, { params }) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
     const { id } = await params;
 
@@ -69,7 +82,7 @@ export async function POST(request, { params }) {
       return errorResponse("Invalid Project ID format", 400);
     }
 
-    const project = await Project.findById(id);
+    const project = await Project.findOne({ _id: id, user: user._id });
     if (!project) {
       return errorResponse("Project not found", 404);
     }
@@ -96,16 +109,20 @@ export async function POST(request, { params }) {
       validatedData.completedAt = null;
     }
 
-    const task = await Task.create(validatedData);
+    const task = await Task.create({
+      ...validatedData,
+      user: user._id,
+    });
 
     // Recalculate project progress using reusable function from src/lib/projectStats.js
-    const updatedProgress = await recalculateProjectProgress(id);
+    const updatedProgress = await recalculateProjectProgress(id, user._id);
 
     // Log activity
     await logActivity(
       id,
       "task",
-      `${task.type || "Task"} "${task.title}" created (${task.status})`
+      `${task.type || "Task"} "${task.title}" created (${task.status})`,
+      user._id
     );
 
     const now = new Date();

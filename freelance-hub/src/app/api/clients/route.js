@@ -3,11 +3,17 @@ export const dynamic = "force-dynamic";
 import connectDB from "@/lib/db";
 import { Client } from "@/models";
 import { createClientSchema } from "@/validators";
+import { getCurrentUser } from "@/lib/auth";
 import { successResponse, errorResponse, handleError, escapeRegex } from "@/lib/api";
 
-// GET /api/clients - Search, filter, and paginate clients
+// GET /api/clients - Search, filter, and paginate current user's clients
 export async function GET(request) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
 
     const { searchParams } = new URL(request.url);
@@ -16,7 +22,7 @@ export async function GET(request) {
     const limit = Math.max(1, Math.min(100, parseInt(searchParams.get("limit") || "10", 10)));
     const skip = (page - 1) * limit;
 
-    const filter = {};
+    const filter = { user: user._id };
     if (search) {
       const sanitized = escapeRegex(search);
       const regex = new RegExp(sanitized, "i");
@@ -53,16 +59,22 @@ export async function GET(request) {
   }
 }
 
-// POST /api/clients - Create a new client
+// POST /api/clients - Create a new client scoped to current user
 export async function POST(request) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
 
     const body = await request.json();
     const validatedData = createClientSchema.parse(body);
 
-    // Verify email uniqueness before creating
+    // Verify email uniqueness within current user's clients
     const existingClient = await Client.findOne({
+      user: user._id,
       email: validatedData.email.toLowerCase(),
     });
 
@@ -73,7 +85,10 @@ export async function POST(request) {
       });
     }
 
-    const client = await Client.create(validatedData);
+    const client = await Client.create({
+      ...validatedData,
+      user: user._id,
+    });
 
     return successResponse(client, 201);
   } catch (error) {

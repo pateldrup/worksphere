@@ -8,12 +8,14 @@ import Activity from "@/models/Activity";
  * @param {string|import("mongoose").Types.ObjectId} projectId
  * @param {"project"|"task"|"deliverable"|"payment"|"comment"} type
  * @param {string} message
+ * @param {string|import("mongoose").Types.ObjectId} [userId]
  */
-export async function logActivity(projectId, type, message) {
+export async function logActivity(projectId, type, message, userId) {
   try {
     if (!projectId || !message) return null;
     await connectDB();
     return await Activity.create({
+      ...(userId ? { user: userId } : {}),
       project: projectId,
       type,
       message: message.trim(),

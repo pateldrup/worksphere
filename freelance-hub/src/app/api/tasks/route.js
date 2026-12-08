@@ -2,11 +2,17 @@ export const dynamic = "force-dynamic";
 
 import connectDB from "@/lib/db";
 import { Task } from "@/models";
+import { getCurrentUser } from "@/lib/auth";
 import { successResponse, errorResponse, handleError, isValidObjectId, escapeRegex } from "@/lib/api";
 
-// GET /api/tasks - Global task directory with overdue, upcoming (7 days), status, project filters, and pagination
+// GET /api/tasks - Global task directory scoped to current user
 export async function GET(request) {
   try {
+    const user = await getCurrentUser(request);
+    if (!user) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     await connectDB();
 
     const { searchParams } = new URL(request.url);
@@ -23,7 +29,7 @@ export async function GET(request) {
     const now = new Date();
     const in7Days = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
-    const query = {};
+    const query = { user: user._id };
 
     // Tab filters
     if (filter === "overdue") {
@@ -71,16 +77,18 @@ export async function GET(request) {
           .limit(limit)
           .lean(),
         Task.countDocuments(query),
-        Task.countDocuments({}),
+        Task.countDocuments({ user: user._id }),
         Task.countDocuments({
+          user: user._id,
           deadline: { $gte: now, $lte: in7Days },
           status: { $ne: "Completed" },
         }),
         Task.countDocuments({
+          user: user._id,
           deadline: { $lt: now },
           status: { $ne: "Completed" },
         }),
-        Task.countDocuments({ status: "Completed" }),
+        Task.countDocuments({ user: user._id, status: "Completed" }),
       ]);
 
     // Map each task to include isOverdue boolean

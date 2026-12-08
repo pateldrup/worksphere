@@ -41,6 +41,12 @@ const DeliverableHistorySchema = new mongoose.Schema(
 
 const DeliverableSchema = new mongoose.Schema(
   {
+    user: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: [true, "User reference is required"],
+      index: true,
+    },
     project: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Project",
@@ -84,7 +90,7 @@ const DeliverableSchema = new mongoose.Schema(
   }
 );
 
-DeliverableSchema.index({ project: 1, status: 1 });
+DeliverableSchema.index({ user: 1, project: 1, status: 1 });
 
 const Deliverable =
   mongoose.models.Deliverable ||

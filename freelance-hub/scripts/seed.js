@@ -2,6 +2,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
+import bcrypt from "bcryptjs";
 
 // Safety check: refuse to run if NODE_ENV is "production"
 if (process.env.NODE_ENV === "production") {
@@ -19,6 +20,7 @@ dotenv.config({ path: path.resolve(__dirname, "../.env") });
 const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/freelance-hub";
 
 // Import existing Mongoose models
+import User from "../src/models/User.js";
 import Client from "../src/models/Client.js";
 import Project from "../src/models/Project.js";
 import Task from "../src/models/Task.js";
@@ -39,6 +41,7 @@ async function seed() {
   // Clear existing collections
   console.log("Clearing all existing collections...");
   await Promise.all([
+    User.deleteMany({}),
     Client.deleteMany({}),
     Project.deleteMany({}),
     Task.deleteMany({}),
@@ -47,7 +50,24 @@ async function seed() {
     Activity.deleteMany({}),
     Comment.deleteMany({}),
   ]);
+
+  // Drop legacy global email_1 unique index on clients if present so per-user uniqueness applies
+  try {
+    await Client.collection.dropIndex("email_1");
+  } catch {
+    // Ignore if index does not exist
+  }
+  await Client.syncIndexes();
   console.log("All existing data cleared.");
+
+  // 0. Seed Demo User (demo@example.com / Demo@1234)
+  const demoPasswordHash = await bcrypt.hash("Demo@1234", 12);
+  const demoUser = await User.create({
+    name: "Demo Freelancer",
+    email: "demo@example.com",
+    passwordHash: demoPasswordHash,
+  });
+  console.log(`Created demo user: ${demoUser.email}`);
 
   const now = new Date();
   const daysAgo = (d) => new Date(now.getTime() - d * 24 * 60 * 60 * 1000);
@@ -101,7 +121,9 @@ async function seed() {
     },
   ];
 
-  const createdClients = await Client.create(clientsData);
+  const createdClients = await Client.create(
+    clientsData.map((c) => ({ ...c, user: demoUser._id }))
+  );
   console.log(`Created ${createdClients.length} clients.`);
 
   // 2. Seed 8 Projects (Mix of all 5 statuses and 4 priorities; past, near, and far deadlines)
@@ -212,7 +234,9 @@ async function seed() {
     },
   ];
 
-  const createdProjects = await Project.create(projectsData);
+  const createdProjects = await Project.create(
+    projectsData.map((p) => ({ ...p, user: demoUser._id }))
+  );
   console.log(`Created ${createdProjects.length} projects across all statuses and priorities.`);
 
   // 3. Seed 28 Tasks & Milestones (Mix of Tasks & Milestones, some overdue, some completed)
@@ -496,7 +520,9 @@ async function seed() {
     },
   ];
 
-  const createdTasks = await Task.create(tasksData);
+  const createdTasks = await Task.create(
+    tasksData.map((t) => ({ ...t, user: demoUser._id }))
+  );
   console.log(`Created ${createdTasks.length} tasks and milestones.`);
 
   // 4. Seed 12 Deliverables (All 4 statuses: Pending, Submitted, Approved, Revision Required with links and history)
@@ -694,7 +720,9 @@ async function seed() {
     },
   ];
 
-  const createdDeliverables = await Deliverable.create(deliverablesData);
+  const createdDeliverables = await Deliverable.create(
+    deliverablesData.map((d) => ({ ...d, user: demoUser._id }))
+  );
   console.log(`Created ${createdDeliverables.length} deliverables covering all 4 statuses with links and history.`);
 
   // 5. Seed 18 Payments (Spread across last 6 months, never exceeding agreedAmount)
@@ -878,7 +906,9 @@ async function seed() {
     },
   ];
 
-  const createdPayments = await Payment.create(paymentsData);
+  const createdPayments = await Payment.create(
+    paymentsData.map((p) => ({ ...p, user: demoUser._id }))
+  );
   console.log(`Created ${createdPayments.length} payments spread across the last 6 months.`);
 
   // 6. Recalculate each project's progress based on completed tasks
@@ -938,7 +968,7 @@ async function seed() {
     },
   ];
 
-  await Activity.create(activitiesData);
+  await Activity.create(activitiesData.map((a) => ({ ...a, user: demoUser._id })));
 
   const commentsData = [
     {
@@ -955,11 +985,12 @@ async function seed() {
     },
   ];
 
-  await Comment.create(commentsData);
+  await Comment.create(commentsData.map((c) => ({ ...c, user: demoUser._id })));
 
   console.log("\n==================================================");
   console.log("             SEED SUMMARY REPORT                 ");
   console.log("==================================================");
+  console.log(`✓ Demo User:     ${demoUser.email} / Demo@1234`);
   console.log(`✓ Clients:       ${createdClients.length} (4 distinct companies)`);
   console.log(`✓ Projects:      ${createdProjects.length} (all 5 statuses & 4 priorities)`);
   console.log(`✓ Tasks:         ${createdTasks.length} (tasks & milestones, includes overdue)`);

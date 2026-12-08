@@ -2,6 +2,12 @@ import mongoose from "mongoose";
 
 const TaskSchema = new mongoose.Schema(
   {
+    user: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: [true, "User reference is required"],
+      index: true,
+    },
     project: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Project",
@@ -57,8 +63,8 @@ const TaskSchema = new mongoose.Schema(
   }
 );
 
-TaskSchema.index({ project: 1, status: 1 });
-TaskSchema.index({ project: 1, deadline: 1 });
+TaskSchema.index({ user: 1, project: 1, status: 1 });
+TaskSchema.index({ user: 1, project: 1, deadline: 1 });
 
 const Task = mongoose.models.Task || mongoose.model("Task", TaskSchema);
 
